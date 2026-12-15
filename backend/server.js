@@ -18,14 +18,28 @@ app.use(cors({
     allowedHeaders: ['Content-Type', 'Authorization']
 }));
 // MongoDB Connection
+require('dotenv').config();
 
+const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || process.env.DATABASE_URL;
+
+if (!MONGO_URI) {
+  console.error('Missing MONGO_URI environment variable.');
+  process.exit(1);
+}
+
+mongoose.connect(MONGO_URI)
+  .then(() => console.log('MongoDB connected'))
+  .catch((err) => {
+    console.error('MongoDB connection error:', err);
+    process.exit(1);
+  });
 // 1. Database Connection
 // Replace the URI below with your actual MongoDB Connection String
 //const MONGO_URI = "mongodb+srv://nachwerarichy:parcelsys@hotelbarsys.mjsul7b.mongodb.net/?appName=hotelbarsys";
  //const MONGO_URI=  "mongodb+srv://nachwerarichard:TQ4VX7zQZIxjCVzU@novuscloud.z4w1k8c.mongodb.net/couriersystem?appName=novuscloud";
-mongoose.connect(MONGO_URI)
-    .then(() => console.log("✅ Connected to MongoDB"))
-    .catch(err => console.error("❌ DB Connection Error:", err));
+//mongoose.connect(MONGO_URI)
+    //.then(() => console.log("✅ Connected to MongoDB"))
+    //.catch(err => console.error("❌ DB Connection Error:", err));
 const jwt = require('jsonwebtoken');
 
 // ==========================================
