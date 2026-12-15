@@ -340,7 +340,16 @@ app.post('/api/onboarding/register', async (req, res) => {
     });
   } catch (err) {
     if (err.code === 11000) {
-      return res.status(409).json({ error: 'Duplicate company slug, prefix, or email.' });
+      const field = Object.keys(err.keyPattern || {})[0] || 'field';
+      const messages = {
+        email: 'This admin email is already registered. Please sign in or use a different email.',
+        slug: 'This company workspace URL is already taken. Try a slightly different company name.',
+        waybillPrefix: 'This waybill prefix is already in use. Please try again.'
+      };
+      return res.status(409).json({
+        error: messages[field] || `Duplicate ${field} already exists.`,
+        field
+      });
     }
     res.status(400).json({ error: err.message });
   }
