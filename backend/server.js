@@ -33,14 +33,95 @@ mongoose.connect(MONGO_URI)
     console.error('MongoDB connection error:', err);
     process.exit(1);
   });
-// 1. Database Connection
-// Replace the URI below with your actual MongoDB Connection String
-//const MONGO_URI = "mongodb+srv://nachwerarichy:parcelsys@hotelbarsys.mjsul7b.mongodb.net/?appName=hotelbarsys";
- //const MONGO_URI=  "mongodb+srv://nachwerarichard:TQ4VX7zQZIxjCVzU@novuscloud.z4w1k8c.mongodb.net/couriersystem?appName=novuscloud";
-//mongoose.connect(MONGO_URI)
-    //.then(() => console.log("✅ Connected to MongoDB"))
-    //.catch(err => console.error("❌ DB Connection Error:", err));
+
 const jwt = require('jsonwebtoken');
+
+const userSchema = new mongoose.Schema({
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    index: true
+  },
+  full_name: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  email: {
+    type: String,
+    required: true,
+    unique: true,
+    lowercase: true,
+    trim: true
+  },
+  phone: {
+    type: String,
+    trim: true
+  },
+  password: {
+    type: String,
+    required: true
+  },
+  role: {
+    type: String,
+    enum: ['super_admin', 'tenant_admin', 'admin', 'manager', 'standard', 'finance'],
+    default: 'standard'
+  },
+  station: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  isActive: {
+    type: Boolean,
+    default: true
+  },
+  status: {
+    type: String,
+    enum: ['Active', 'Deactivated'],
+    default: 'Active'
+  },
+  recorded_by: {
+    type: String,
+    default: 'System'
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+const User = mongoose.models.User || mongoose.model('User', userSchema);
+
+const auditLogSchema = new mongoose.Schema({
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    index: true
+  },
+  action: {
+    type: String,
+    required: true
+  },
+  module: {
+    type: String,
+    required: true
+  },
+  performed_by: {
+    type: String,
+    required: true
+  },
+  details: {
+    type: mongoose.Schema.Types.Mixed
+  },
+  timestamp: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+const AuditLog = mongoose.models.AuditLog || mongoose.model('AuditLog', auditLogSchema);
+
 
 // ==========================================
 // 1. SCHEMAS (Assuming User, Station, AuditLog are already defined above)
@@ -87,6 +168,62 @@ function makePrefix(name) {
   const clean = name.replace(/[^a-zA-Z]/g, '').toUpperCase();
   return (clean.slice(0, 3) || 'LDE').padEnd(3, 'X');
 }
+
+
+
+// ==========================================
+// SCHEMAS (Place above onboardCourierClient in server.js)
+// ==========================================
+const stationSchema = new mongoose.Schema({
+  tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
+  name: { type: String, required: true, trim: true },
+  code: { type: String, required: true, uppercase: true, trim: true },
+  phone: { type: String, trim: true },
+  isHeadOffice: { type: Boolean, default: false },
+  isActive: { type: Boolean, default: true }
+}, { timestamps: true });
+
+stationSchema.index({ tenantId: 1, code: 1 }, { unique: true });
+
+const Station = mongoose.models.Station || mongoose.model('Station', stationSchema);
+
+
+const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
+
+async function requireAuth(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+
+    if (!token) {
+      return res.status(401).json({ error: 'Authentication token required.' });
+    }
+
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const user = await User.findById(decoded.userId).lean();
+
+    if (!user || user.isActive === false) {
+      return res.status(401).json({ error: 'User account is inactive or not found.' });
+    }
+
+    req.user = user;
+    req.userId = user._id;
+    req.tenantId = decoded.tenantId || user.tenantId || null;
+    next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Invalid or expired token.' });
+  }
+}
+
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'Insufficient permissions for this action.' });
+    }
+    next();
+  };
+}
+
 
 async function onboardCourierClient(data, source = 'self_service') {
   const session = await mongoose.startSession();
@@ -140,21 +277,29 @@ async function onboardCourierClient(data, source = 'self_service') {
     const passwordHash = await bcrypt.hash(password, 12);
     const [adminUser] = await User.create([{
       tenantId: tenant._id,
-      assignedStationId: mainStation._id,
-      fullName: adminName,
+      full_name: adminName,
       email: adminEmail,
       phone: adminPhone,
-      passwordHash,
+      password: passwordHash,
       role: 'tenant_admin',
-      isActive: true
+      station: mainStation.name,
+      isActive: true,
+      status: 'Active',
+      recorded_by: source
     }], { session });
 
     await AuditLog.create([{
       tenantId: tenant._id,
-      actorId: adminUser._id,
       action: 'TENANT_ONBOARDED',
-      reason: `Provisioned via ${source} on ${planTier} tier`,
-      metadata: { slug, waybillPrefix }
+      module: 'Onboarding',
+      performed_by: adminEmail,
+      details: {
+        source,
+        planTier,
+        slug,
+        waybillPrefix,
+        initialStation: mainStation.name
+      }
     }], { session });
 
     await session.commitTransaction();
@@ -166,43 +311,6 @@ async function onboardCourierClient(data, source = 'self_service') {
     session.endSession();
     throw err;
   }
-}
-
-
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
-
-async function requireAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-
-    if (!token) {
-      return res.status(401).json({ error: 'Authentication token required.' });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const user = await User.findById(decoded.userId).lean();
-
-    if (!user || user.isActive === false) {
-      return res.status(401).json({ error: 'User account is inactive or not found.' });
-    }
-
-    req.user = user;
-    req.userId = user._id;
-    req.tenantId = decoded.tenantId || user.tenantId || null;
-    next();
-  } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired token.' });
-  }
-}
-
-function requireRole(...allowedRoles) {
-  return (req, res, next) => {
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions for this action.' });
-    }
-    next();
-  };
 }
 
 // ==========================================
@@ -247,55 +355,6 @@ app.post('/api/onboarding/admin-create', requireAuth, requireRole('super_admin')
   }
 });
 
-const userSchema = new mongoose.Schema({
-    full_name: { 
-        type: String, 
-        required: true 
-    },
-    email: { 
-        type: String, 
-        required: true, 
-        unique: true,
-        lowercase: true, // Standardizes email lookups
-        trim: true 
-    },
-    password: { 
-        type: String, 
-        required: true 
-    },
-    role: { 
-        type: String, 
-        enum: ['admin', 'manager', 'standard', 'finance'], 
-        default: 'standard' // Defaults to normal staff member
-    },
-    station: { 
-        type: String, 
-        enum: [
-            'Kampala - Taxi Park', 
-            'Mbale - Bishop Wasikye Rd',
-            'Kampala - Aponye',
-            'Mbale - DTB' // Cleaned up double hyphen/spaces here
-        ],
-        required: true
-    },
-    isActive: { 
-        type: Boolean, 
-        default: true 
-    },
-    status: { 
-        type: String, 
-        enum: ['Active', 'Deactivated'], 
-        default: 'Active' 
-    },
-        recorded_by: { type: String, default: 'System' },
-
-    createdAt: { 
-        type: Date, 
-        default: Date.now 
-    }
-});
-
-const User = mongoose.model('User', userSchema);
 // Parcel Schema & Model
 const parcelSchema = new mongoose.Schema({
     // ... (Your existing fields: sender_id, receiver_id, tracking_number, etc.)
@@ -403,16 +462,7 @@ const BookingSchema = new mongoose.Schema({
 const Booking = mongoose.model('Booking', BookingSchema);
 
 
-const auditLogSchema = new mongoose.Schema({
-    action: { type: String, required: true }, // e.g., 'CREATE_PARCEL', 'DELETE_USER'
-    module: { type: String, required: true }, // e.g., 'Parcels', 'Users', 'Bookings'
-    performed_by: { type: String, required: true }, // User email or Name
-    details: { type: mongoose.Schema.Types.Mixed }, // Flexible object for IDs or changes
 
-    timestamp: { type: Date, default: Date.now }
-});
-
-const AuditLog = mongoose.model('AuditLog', auditLogSchema);
 
 const logActivity = async (action, module, performedBy, details = {}) => {
     try {
