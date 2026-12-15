@@ -26,6 +26,175 @@ app.use(cors({
 mongoose.connect(MONGO_URI)
     .then(() => console.log("✅ Connected to MongoDB"))
     .catch(err => console.error("❌ DB Connection Error:", err));
+const jwt = require('jsonwebtoken');
+
+// ==========================================
+// 1. SCHEMAS (Assuming User, Station, AuditLog are already defined above)
+// ==========================================
+const tenantSchema = new mongoose.Schema({
+  companyName: { type: String, required: true, trim: true },
+  slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  waybillPrefix: { type: String, required: true, unique: true, uppercase: true, maxlength: 4 },
+  uraTin: { type: String, match: /^\d{10}$/, sparse: true },
+  ursbBrn: { type: String, trim: true },
+  primaryPhone: { type: String, required: true },
+  primaryEmail: { type: String, required: true, lowercase: true },
+  plan: {
+    tier: { type: String, enum: ['starter', 'growth', 'enterprise'], default: 'starter' },
+    maxStations: { type: Number, default: 2 },
+    maxUsers: { type: Number, default: 5 },
+    monthlyFeeUgx: { type: Number, default: 150000 }
+  },
+  subscriptionStatus: {
+    type: String,
+    enum: ['trial', 'active', 'past_due', 'suspended'],
+    default: 'trial'
+  },
+  trialEndsAt: { type: Date },
+  branding: {
+    logoUrl: { type: String, default: '' },
+    receiptFooter: { type: String, default: 'Goods carried at owner risk unless insured.' },
+    currency: { type: String, default: 'UGX' }
+  }
+}, { timestamps: true });
+
+const Tenant = mongoose.models.Tenant || mongoose.model('Tenant', tenantSchema);
+
+// ==========================================
+// 2. ONBOARDING HELPER (Atomic Provisioning)
+// ==========================================
+const PLAN_TIERS = {
+  starter: { tier: 'starter', maxStations: 2, maxUsers: 5, monthlyFeeUgx: 150000 },
+  growth: { tier: 'growth', maxStations: 6, maxUsers: 20, monthlyFeeUgx: 350000 },
+  enterprise: { tier: 'enterprise', maxStations: 99, maxUsers: 100, monthlyFeeUgx: 750000 }
+};
+
+function makePrefix(name) {
+  const clean = name.replace(/[^a-zA-Z]/g, '').toUpperCase();
+  return (clean.slice(0, 3) || 'LDE').padEnd(3, 'X');
+}
+
+async function onboardCourierClient(data, source = 'self_service') {
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
+    const {
+      companyName, uraTin, ursbBrn,
+      adminName, adminEmail, adminPhone, password,
+      initialStationName, initialStationCode,
+      planTier = 'starter'
+    } = data;
+
+    if (!companyName || !adminName || !adminEmail || !adminPhone || !password) {
+      throw new Error('Company name, admin name, email, phone, and password are required.');
+    }
+
+    const baseSlug = companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'courier';
+    const slugTaken = await Tenant.findOne({ slug: baseSlug }).session(session);
+    const slug = slugTaken ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug;
+
+    let waybillPrefix = makePrefix(companyName);
+    const prefixTaken = await Tenant.findOne({ waybillPrefix }).session(session);
+    if (prefixTaken) {
+      waybillPrefix = `${waybillPrefix.slice(0, 2)}${Math.floor(1 + Math.random() * 9)}`;
+    }
+
+    const trialEndsAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+
+    const [tenant] = await Tenant.create([{
+      companyName,
+      slug,
+      waybillPrefix,
+      uraTin: uraTin || undefined,
+      ursbBrn,
+      primaryPhone: adminPhone,
+      primaryEmail: adminEmail,
+      plan: PLAN_TIERS[planTier] || PLAN_TIERS.starter,
+      subscriptionStatus: source === 'super_admin' ? 'active' : 'trial',
+      trialEndsAt
+    }], { session });
+
+    const [mainStation] = await Station.create([{
+      tenantId: tenant._id,
+      name: initialStationName || 'Head Office Hub',
+      code: (initialStationCode || 'HQ-01').toUpperCase(),
+      isHeadOffice: true,
+      isActive: true
+    }], { session });
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const [adminUser] = await User.create([{
+      tenantId: tenant._id,
+      assignedStationId: mainStation._id,
+      fullName: adminName,
+      email: adminEmail,
+      phone: adminPhone,
+      passwordHash,
+      role: 'tenant_admin',
+      isActive: true
+    }], { session });
+
+    await AuditLog.create([{
+      tenantId: tenant._id,
+      actorId: adminUser._id,
+      action: 'TENANT_ONBOARDED',
+      reason: `Provisioned via ${source} on ${planTier} tier`,
+      metadata: { slug, waybillPrefix }
+    }], { session });
+
+    await session.commitTransaction();
+    session.endSession();
+
+    return { tenant, adminUser, mainStation };
+  } catch (err) {
+    await session.abortTransaction();
+    session.endSession();
+    throw err;
+  }
+}
+
+// ==========================================
+// 3. ONBOARDING ENDPOINTS
+// ==========================================
+app.post('/api/onboarding/register', async (req, res) => {
+  try {
+    const { tenant, adminUser, mainStation } = await onboardCourierClient(req.body, 'self_service');
+    const token = jwt.sign(
+      { userId: adminUser._id, tenantId: tenant._id, role: adminUser.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.status(201).json({
+      message: 'Client workspace created.',
+      token,
+      tenant: {
+        id: tenant._id,
+        companyName: tenant.companyName,
+        slug: tenant.slug,
+        waybillPrefix: tenant.waybillPrefix,
+        plan: tenant.plan,
+        subscriptionStatus: tenant.subscriptionStatus
+      },
+      mainStation
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'Duplicate company slug, prefix, or email.' });
+    }
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/onboarding/admin-create', requireAuth, requireRole('super_admin'), async (req, res) => {
+  try {
+    const result = await onboardCourierClient(req.body, 'super_admin');
+    res.status(201).json({ message: 'Client provisioned and activated.', ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 const userSchema = new mongoose.Schema({
     full_name: { 
