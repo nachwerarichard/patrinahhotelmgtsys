@@ -6,14 +6,15 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
 
 const app = express();
 
 // Middleware
 app.use(express.json());
 
-app.post('/login', handleLogin);
-app.post('/api/auth/login', handleLogin);
+
 
 app.use(cors({
     origin: '*',
@@ -37,8 +38,8 @@ mongoose.connect(MONGO_URI)
     process.exit(1);
   });
 
-const jwt = require('jsonwebtoken');
-
+app.post('/login', handleLogin);
+app.post('/api/auth/login', handleLogin);
 const userSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
