@@ -12,6 +12,9 @@ const app = express();
 // Middleware
 app.use(express.json());
 
+app.post('/login', handleLogin);
+app.post('/api/auth/login', handleLogin);
+
 app.use(cors({
     origin: '*',
     methods: ['GET', 'POST', 'PUT','PATCH', 'DELETE', 'OPTIONS'],
@@ -1308,54 +1311,108 @@ app.post('/register', async (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
-app.post('/login', async (req, res) => {
-    try {
-        const { email, password } = req.body;
 
-        // LOG 1: Check what the frontend is actually sending
-        console.log("--- Login Attempt ---");
-        console.log("Email received:", email);
-        console.log("Password provided:", password ? "[EXISTS]" : "[EMPTY]");
+async function ensureSuperAdmin() {
+  const superEmail = (process.env.SUPER_ADMIN_EMAIL || 'admin@lade.ug').toLowerCase();
+  const superPassword = process.env.SUPER_ADMIN_PASSWORD || 'LadeOwner@2026';
 
-        // 1. Find user
-        const user = await User.findOne({ email });
-        if (!user) {
-            console.warn(`Login Fail: User with email ${email} not found.`);
-            return res.status(404).json({ message: "User not found" });
-        }
+  const existing = await User.findOne({ email: superEmail });
+  if (!existing) {
+    const hashed = await bcrypt.hash(superPassword, 12);
+    await User.create({
+      full_name: 'Lade Platform Owner',
+      email: superEmail,
+      password: hashed,
+      role: 'super_admin',
+      station: 'Platform HQ',
+      isActive: true,
+      status: 'Active',
+      recorded_by: 'SystemSeed'
+    });
+    console.log(`Super-Admin seeded: ${superEmail}`);
+  } else if (existing.role !== 'super_admin') {
+    existing.role = 'super_admin';
+    await existing.save();
+  }
+}
+async function handleLogin(req, res) {
+  try {
+    const { email, password } = req.body;
 
-        // 2. Verify Password
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) {
-            console.warn(`Login Fail: Password mismatch for ${email}`);
-            // This is likely your 400 error cause
-            return res.status(400).json({ message: "Invalid credentials" });
-        }
-
-        // 3. LOG SUCCESSFUL LOGIN
-        console.log(`Login Success: ${user.full_name} (${user.email})`);
-        
-        await logActivity(
-            'LOGIN',
-            'Authentication',
-            req.body.recorded_by || 'System',
-            {
-                email: user.email,
-                role: user.role,
-                station: user.station
-            }
-        );
-
-        // 4. Return user data (excluding password)
-        const { password: _, ...userData } = user._doc;
-        res.json(userData);
-
-    } catch (err) {
-        // LOG 2: Catch technical crashes (DB connection, bcrypt errors, etc.)
-        console.error("CRITICAL LOGIN ERROR:", err);
-        res.status(500).json({ error: err.message });
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.', message: 'Email and password are required.' });
     }
-});
+
+    // 1. Find user (normalized lowercase)
+    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    if (!user) {
+      return res.status(404).json({ error: 'User not found', message: 'User not found' });
+    }
+
+    if (!user.isActive || user.status === 'Deactivated') {
+      return res.status(403).json({ error: 'Account is deactivated.', message: 'Account is deactivated.' });
+    }
+
+    // 2. Verify Password
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return res.status(400).json({ error: 'Invalid credentials', message: 'Invalid credentials' });
+    }
+
+    // 3. Load & validate tenant (super_admin may not belong to a tenant)
+    let tenant = null;
+    if (user.tenantId) {
+      tenant = await Tenant.findById(user.tenantId).lean();
+      if (!tenant || tenant.subscriptionStatus === 'suspended') {
+        return res.status(403).json({
+          error: 'Company workspace is suspended. Contact Lade support.',
+          message: 'Company workspace is suspended.'
+        });
+      }
+    }
+
+    // 4. Sign JWT token with tenantId and role
+    const token = jwt.sign(
+      { userId: user._id, tenantId: user.tenantId || null, role: user.role },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    // 5. Log activity (preserving your existing logActivity helper)
+    await logActivity(
+      'LOGIN',
+      'Authentication',
+      user.email,
+      {
+        tenantId: user.tenantId || null,
+        email: user.email,
+        role: user.role,
+        station: user.station
+      }
+    );
+
+    // 6. Return token, tenant, and user data (excluding password)
+    const { password: _, ...userData } = user._doc;
+    res.json({
+      ...userData, // Preserves backward compatibility with any existing frontend code
+      token,
+      user: userData,
+      tenant: tenant || {
+        companyName: 'Lade Platform Control',
+        waybillPrefix: 'SYS',
+        slug: 'super-admin',
+        subscriptionStatus: 'active',
+        plan: { tier: 'enterprise', maxStations: 99 }
+      }
+    });
+  } catch (err) {
+    console.error('CRITICAL LOGIN ERROR:', err);
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// Support both your legacy endpoint and the new multi-tenant endpoint
+
 // --- Get All Users ---
 app.get('/users', async (req, res) => {
     try {
