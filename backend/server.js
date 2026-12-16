@@ -358,7 +358,7 @@ async function onboardCourierClient(data, source = 'self_service') {
       email: adminEmail,
       phone: adminPhone,
       password: passwordHash,
-      role: 'tenant_admin',
+      role: 'admin',
       station: mainStation.name,
       isActive: true,
       status: 'Active',
