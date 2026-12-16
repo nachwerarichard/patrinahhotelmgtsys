@@ -364,6 +364,84 @@ app.post('/api/onboarding/admin-create', requireAuth, requireRole('super_admin')
   }
 });
 
+// ==========================================
+// SUPER-ADMIN PLATFORM MANAGEMENT ROUTES
+// ==========================================
+
+// Serve the Super-Admin page
+app.get('/super-admin', (req, res) => {
+  res.sendFile(path.join(__dirname, 'admin.html'));
+});
+
+// 1. List all tenants with station & user usage counts
+app.get('/api/super-admin/tenants', requireAuth, requireRole('super_admin'), async (req, res) => {
+  try {
+    const tenants = await Tenant.find().sort({ createdAt: -1 }).lean();
+
+    const enriched = await Promise.all(
+      tenants.map(async (t) => {
+        const [stationCount, userCount] = await Promise.all([
+          Station.countDocuments({ tenantId: t._id }),
+          User.countDocuments({ tenantId: t._id })
+        ]);
+        return { ...t, stationCount, userCount };
+      })
+    );
+
+    res.json(enriched);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Update a tenant's subscription status or plan tier (with audit reason)
+app.patch('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'), async (req, res) => {
+  try {
+    const { subscriptionStatus, planTier, reason } = req.body;
+    if (!reason || !reason.trim()) {
+      return res.status(400).json({ error: 'An audit reason is required for account changes.' });
+    }
+
+    const tenant = await Tenant.findById(req.params.id);
+    if (!tenant) {
+      return res.status(404).json({ error: 'Tenant not found.' });
+    }
+
+    const previousState = {
+      subscriptionStatus: tenant.subscriptionStatus,
+      planTier: tenant.plan?.tier
+    };
+
+    if (subscriptionStatus) {
+      tenant.subscriptionStatus = subscriptionStatus;
+    }
+
+    if (planTier && PLAN_TIERS[planTier]) {
+      tenant.plan = PLAN_TIERS[planTier];
+    }
+
+    await tenant.save();
+
+    await AuditLog.create({
+      tenantId: tenant._id,
+      action: 'SUPER_ADMIN_TENANT_UPDATE',
+      module: 'PlatformAdmin',
+      performed_by: req.user.email,
+      details: {
+        reason: reason.trim(),
+        previousState,
+        newState: {
+          subscriptionStatus: tenant.subscriptionStatus,
+          planTier: tenant.plan?.tier
+        }
+      }
+    });
+
+    res.json({ message: 'Tenant updated successfully.', tenant });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 // Parcel Schema & Model
 const parcelSchema = new mongoose.Schema({
     // ... (Your existing fields: sender_id, receiver_id, tracking_number, etc.)
