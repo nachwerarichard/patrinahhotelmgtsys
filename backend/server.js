@@ -1410,6 +1410,13 @@ async function ensureSuperAdmin() {
   }
 }
 
+mongoose.connection.once('open', () => {
+  ensureSuperAdmin().catch((err) => {
+    console.error('Failed to seed super_admin:', err);
+  });
+});
+
+
 
 // Support both your legacy endpoint and the new multi-tenant endpoint
 
