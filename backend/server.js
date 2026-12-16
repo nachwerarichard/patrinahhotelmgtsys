@@ -449,27 +449,120 @@ app.post('/api/onboarding/admin-create', requireAuth, requireRole('super_admin')
 app.get('/super-admin', (req, res) => {
   res.sendFile(path.join(__dirname, 'admin.html'));
 });
-
-// 1. List all tenants with station & user usage counts
+// READ single tenant record
 app.get('/api/super-admin/tenants', requireAuth, requireRole('super_admin'), async (req, res) => {
   try {
-    const tenants = await Tenant.find().sort({ createdAt: -1 }).lean();
+    const [tenants, stationCounts, userCounts] = await Promise.all([
+      Tenant.find().sort({ createdAt: -1 }).lean(),
+      Station.aggregate([
+        { $match: { tenantId: { $ne: null } } },
+        { $group: { _id: '$tenantId', count: { $sum: 1 } } }
+      ]),
+      User.aggregate([
+        { $match: { tenantId: { $ne: null } } },
+        { $group: { _id: '$tenantId', count: { $sum: 1 } } }
+      ])
+    ]);
 
-    const enriched = await Promise.all(
-      tenants.map(async (t) => {
-        const [stationCount, userCount] = await Promise.all([
-          Station.countDocuments({ tenantId: t._id }),
-          User.countDocuments({ tenantId: t._id })
-        ]);
-        return { ...t, stationCount, userCount };
-      })
-    );
+    const stationMap = new Map(stationCounts.map(item => [String(item._id), item.count]));
+    const userMap = new Map(userCounts.map(item => [String(item._id), item.count]));
+
+    const enriched = tenants.map(t => ({
+      ...t,
+      stationCount: stationMap.get(String(t._id)) || 0,
+      userCount: userMap.get(String(t._id)) || 0
+    }));
 
     res.json(enriched);
   } catch (err) {
+    console.error('GET /api/super-admin/tenants error:', err);
     res.status(500).json({ error: err.message });
   }
 });
+
+// UPDATE tenant details, plan tier, and subscription status
+app.patch('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'), async (req, res) => {
+  try {
+    const {
+      companyName,
+      primaryPhone,
+      primaryEmail,
+      uraTin,
+      subscriptionStatus,
+      planTier,
+      reason
+    } = req.body;
+
+    if (!reason || !reason.trim()) {
+      return res.status(400).json({ error: 'An audit reason is required for updates.' });
+    }
+
+    const tenant = await Tenant.findById(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found.' });
+
+    const before = {
+      companyName: tenant.companyName,
+      subscriptionStatus: tenant.subscriptionStatus,
+      planTier: tenant.plan?.tier
+    };
+
+    if (companyName && companyName.trim()) tenant.companyName = companyName.trim();
+    if (primaryPhone && primaryPhone.trim()) tenant.primaryPhone = primaryPhone.trim();
+    if (primaryEmail && primaryEmail.trim()) tenant.primaryEmail = primaryEmail.trim().toLowerCase();
+    if (uraTin !== undefined) tenant.uraTin = uraTin.trim() || undefined;
+    if (subscriptionStatus) tenant.subscriptionStatus = subscriptionStatus;
+    if (planTier && PLAN_TIERS[planTier]) tenant.plan = PLAN_TIERS[planTier];
+
+    await tenant.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity('TENANT_UPDATED', 'PlatformAdmin', req.user.email, {
+        tenantId: tenant._id,
+        reason: reason.trim(),
+        before,
+        after: {
+          companyName: tenant.companyName,
+          subscriptionStatus: tenant.subscriptionStatus,
+          planTier: tenant.plan?.tier
+        }
+      });
+    }
+
+    res.json({ message: 'Tenant record updated.', tenant });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'Duplicate company slug or prefix.' });
+    }
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// DELETE tenant record (removes tenant and its stations/users—use with care)
+app.delete('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'), async (req, res) => {
+  try {
+    const tenant = await Tenant.findById(req.params.id);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found.' });
+
+    await Promise.all([
+      Station.deleteMany({ tenantId: tenant._id }),
+      User.deleteMany({ tenantId: tenant._id }),
+      Tenant.findByIdAndDelete(tenant._id)
+    ]);
+
+    if (typeof logActivity === 'function') {
+      await logActivity('TENANT_DELETED', 'PlatformAdmin', req.user.email, {
+        deletedTenantId: tenant._id,
+        companyName: tenant.companyName
+      });
+    }
+
+    res.json({ message: `Deleted client "${tenant.companyName}".` });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+// 1. List all tenants with station & user usage counts
+
 
 // 2. Update a tenant's subscription status or plan tier (with audit reason)
 app.patch('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'), async (req, res) => {
