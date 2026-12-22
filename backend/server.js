@@ -27,6 +27,59 @@ mongoose.connect(MONGO_URI)
     .then(() => console.log("✅ Connected to MongoDB"))
     .catch(err => console.error("❌ DB Connection Error:", err));
 
+const jwt = require('jsonwebtoken');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-render-env';
+
+async function requireAuth(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+
+    if (!token) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const decoded = jwt.verify(token, JWT_SECRET);
+
+    // Support both { userId / id } and { tenantId } payload shapes
+    const userId = decoded.userId || decoded.id || decoded._id;
+    let user = null;
+
+    if (userId && typeof User !== 'undefined') {
+      user = await User.findById(userId).select('-password').lean();
+    }
+
+    if (user && (user.isActive === false || user.status === 'Deactivated')) {
+      return res.status(403).json({ error: 'Account is deactivated.' });
+    }
+
+    req.user = user || {
+      _id: userId,
+      email: decoded.email,
+      role: decoded.role || 'standard',
+      station: decoded.station
+    };
+
+    const tenantId = req.user.tenantId || decoded.tenantId || req.headers['x-tenant-id'] || null;
+
+    if (tenantId && typeof Tenant !== 'undefined') {
+      const tenant = await Tenant.findById(tenantId).lean();
+      if (tenant && (tenant.isActive === false || tenant.status === 'Suspended')) {
+        return res.status(403).json({ error: 'Company account is suspended.' });
+      }
+      req.tenant = tenant || null;
+    }
+
+    req.tenantId = tenantId;
+    next();
+  } catch (err) {
+    const isExpired = err.name === 'TokenExpiredError';
+    return res.status(401).json({
+      error: isExpired ? 'Session expired. Please sign in again.' : 'Invalid authentication token.'
+    });
+  }
+}
 const userSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
