@@ -701,44 +701,49 @@ app.patch('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'
 
 
 // Schema Definition
+
 const BookingSchema = new mongoose.Schema({
-    fullName: { type: String, required: true },
-    phone: { type: String, required: true },
-    idNumber: String,
-    origin: { 
-        type: String, 
-        enum: ['Mbale', 'Kampala', 'Jinja', 'Iganga', 'Mukono'],
-        required: true 
-    },
-    destination: { 
-        type: String, 
-        enum: ['Mbale', 'Kampala', 'Jinja', 'Iganga', 'Mukono'],
-        required: true 
-    },
-    departureTime: { 
-        type: String, 
-        enum: ['3:00am', '6:00am', '10:00am', '2:00pm', '6:00pm', '10:00pm'],
-        required: true 
-    },
-    amountPaid: { type: Number, required: true },
-    paymentMethod: { 
-        type: String, 
-        enum: ['cash', 'Airtel Pay', 'MTN Momo', 'Bank'],
-        default: 'cash' 
-    },
-        recorded_by: { type: String, default: 'System' },
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: true,
+    index: true
+  },
+  fullName: { type: String, required: true, trim: true },
+  phone: { type: String, required: true, trim: true },
+  idNumber: { type: String, trim: true },
+  origin: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  destination: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  departureTime: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  amountPaid: { type: Number, required: true, default: 0 },
+  paymentMethod: {
+    type: String,
+    enum: ['cash', 'Cash', 'Airtel Pay', 'MTN Momo', 'Bank'],
+    default: 'cash'
+  },
+  recorded_by: { type: String, default: 'System' },
+  status: {
+    type: String,
+    enum: ['Booked', 'Travelled', 'Cancelled', 'No Show'],
+    default: 'Booked'
+  }
+}, { timestamps: true });
 
-    status: { 
-        type: String, 
-        enum: ['Booked', 'Travelled', 'Cancelled', 'No Show'],
-        default: 'Booked' 
-    }
-}, { timestamps: true });   // 👈 THIS enables createdAt & updatedAt
+BookingSchema.index({ tenantId: 1, createdAt: -1 });
 
-const Booking = mongoose.model('Booking', BookingSchema);
-
-
-
+const Booking = mongoose.models.Booking || mongoose.model('Booking', BookingSchema);
 
 const logActivity = async (action, module, performedBy, details = {}) => {
     try {
@@ -756,129 +761,182 @@ const logActivity = async (action, module, performedBy, details = {}) => {
     }
 };
 
-// --- ROUTES ---
-app.get('/api/bookings/today', async (req, res) => {
+function buildBookingFilter(req, extra = {}) {
+  const filter = { ...extra };
+  if (req.user.role === 'super_admin') {
+    if (req.query.tenantId && mongoose.Types.ObjectId.isValid(req.query.tenantId)) {
+      filter.tenantId = req.query.tenantId;
+    }
+  } else {
+    filter.tenantId = req.tenantId;
+  }
+  return filter;
+}
+
+// 1. GET: Today's bookings (Tenant-Scoped)
+app.get('/api/bookings/today', requireAuth, async (req, res) => {
+  try {
     const start = new Date();
-    start.setHours(0,0,0,0);
+    start.setHours(0, 0, 0, 0);
 
     const end = new Date();
-    end.setHours(23,59,59,999);
+    end.setHours(23, 59, 59, 999);
 
-    const bookings = await Booking.find({
-        createdAt: {
-            $gte: start,
-            $lte: end
-        }
+    const query = buildBookingFilter(req, {
+      createdAt: { $gte: start, $lte: end }
     });
 
+    const bookings = await Booking.find(query).sort({ createdAt: -1 });
     res.json(bookings);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// CREATE
-app.post('/api/bookings', async (req, res) => {
-    try {
-        const newBooking = new Booking(req.body);
-        await newBooking.save();
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'CREATE_BOOKING',
-            'Bookings',
-            req.body.recorded_by || 'Unknown User',
-            {
-                bookingId: newBooking._id,
-                origin: newBooking.origin,
-                destination: newBooking.destination,
-                amountPaid: newBooking.amountPaid
-            }
-        );
-
-        res.status(201).json(newBooking);
-
-    } catch (err) {
-        res.status(400).send(err);
+// 2. POST: Create booking (Tenant-Scoped)
+app.post('/api/bookings', requireAuth, async (req, res) => {
+  try {
+    const tenantId = req.tenantId || req.body.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context is required to create a booking.' });
     }
+
+    const bookingData = {
+      ...req.body,
+      tenantId,
+      recorded_by: req.user.email || req.user.full_name || 'System'
+    };
+    delete bookingData._id;
+
+    const newBooking = new Booking(bookingData);
+    await newBooking.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'CREATE_BOOKING',
+        'Bookings',
+        req.user.email || 'System',
+        {
+          tenantId,
+          bookingId: newBooking._id,
+          origin: newBooking.origin,
+          destination: newBooking.destination,
+          amountPaid: newBooking.amountPaid
+        }
+      );
+    }
+
+    res.status(201).json(newBooking);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
-
-// READ (All)
-app.get('/api/bookings', async (req, res) => {
-    const bookings = await Booking.find();
+// 3. GET: All bookings (Tenant-Scoped)
+app.get('/api/bookings', requireAuth, async (req, res) => {
+  try {
+    const query = buildBookingFilter(req);
+    const bookings = await Booking.find(query).sort({ createdAt: -1 });
     res.json(bookings);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// UPDATE
-app.put('/api/bookings/:id', async (req, res) => {
-    try {
-        const updated = await Booking.findByIdAndUpdate(
-            req.params.id,
-            req.body,
-            { new: true }
-        );
+// 4. GET: Single booking by ID (Tenant-Scoped)
+app.get('/api/bookings/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid booking ID format.' });
+    }
 
-        if (!updated) {
-            return res.status(404).json({ message: "Booking not found" });
+    const query = buildBookingFilter(req, { _id: req.params.id });
+    const booking = await Booking.findOne(query);
+    if (!booking) {
+      return res.status(404).json({ message: 'Not found' });
+    }
+
+    res.json(booking);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// 5. PUT: Update booking (Tenant-Scoped)
+app.put('/api/bookings/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid booking ID format.' });
+    }
+
+    const updateData = { ...req.body };
+    delete updateData._id;
+    delete updateData.tenantId;
+    updateData.recorded_by = req.user.email || req.user.full_name || 'System';
+
+    const query = buildBookingFilter(req, { _id: req.params.id });
+    const updated = await Booking.findOneAndUpdate(
+      query,
+      { $set: updateData },
+      { new: true, runValidators: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ message: 'Booking not found' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_BOOKING',
+        'Bookings',
+        req.user.email || 'System',
+        {
+          tenantId: updated.tenantId,
+          bookingId: updated._id,
+          updatedFields: updateData
         }
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'UPDATE_BOOKING',
-            'Bookings',
-            req.body.recorded_by || 'Unknown User',
-            {
-                bookingId: updated._id,
-                updatedFields: req.body
-            }
-        );
-
-        res.json(updated);
-
-    } catch (err) {
-        res.status(400).send(err);
+      );
     }
+
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
+// 6. DELETE: Delete booking (Tenant-Scoped)
+app.delete('/api/bookings/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid booking ID format.' });
+    }
 
-// DELETE
-app.delete('/api/bookings/:id', async (req, res) => {
-    try {
-        const booking = await Booking.findById(req.params.id);
+    const query = buildBookingFilter(req, { _id: req.params.id });
+    const booking = await Booking.findOneAndDelete(query);
 
-        if (!booking) {
-            return res.status(404).json({ message: "Booking not found" });
+    if (!booking) {
+      return res.status(404).json({ message: 'Booking not found' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DELETE_BOOKING',
+        'Bookings',
+        req.user.email || 'System',
+        {
+          tenantId: booking.tenantId,
+          bookingId: booking._id,
+          origin: booking.origin,
+          destination: booking.destination,
+          amountPaid: booking.amountPaid
         }
-
-        await Booking.findByIdAndDelete(req.params.id);
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'DELETE_BOOKING',
-            'Bookings',
-            booking.recorded_by || 'Unknown User',
-            {
-                bookingId: booking._id,
-                origin: booking.origin,
-                destination: booking.destination,
-                amountPaid: booking.amountPaid
-            }
-        );
-
-        res.json({ message: "Deleted successfully" });
-
-    } catch (err) {
-        res.status(500).json({ message: err.message });
+      );
     }
-});
 
-// backend/routes/bookings.js (or server.js)
-app.get('/api/bookings/:id', async (req, res) => {
-    try {
-        const booking = await Booking.findById(req.params.id);
-        if (!booking) return res.status(404).json({ message: "Not found" });
-        res.json(booking);
-    } catch (err) {
-        res.status(500).json({ message: err.message });
-    }
+    res.json({ message: 'Deleted successfully' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
 
