@@ -113,6 +113,7 @@ async function handleLogin(req, res) {
 
 app.post('/login', handleLogin);
 app.post('/api/auth/login', handleLogin);
+
 const userSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -169,6 +170,88 @@ const userSchema = new mongoose.Schema({
 });
 
 const User = mongoose.models.User || mongoose.model('User', userSchema);
+
+const parcelSchema = new mongoose.Schema({
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: true,
+    index: true
+  },
+  sender_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer' },
+  receiver_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer' },
+  tracking_number: { type: String, required: true, trim: true },
+  client_id: { type: String, trim: true },
+  sender_name: { type: String, trim: true },
+  sender_phone: { type: String, trim: true },
+  receiver_name: { type: String, trim: true },
+  receiver_phone: { type: String, trim: true },
+  origin: { type: String, trim: true },
+  destination: { type: String, trim: true },
+
+  items: [{
+    description: { type: String, trim: true },
+    quantity: { type: Number, default: 1 },
+    weight: { type: Number, default: 0 },
+    rate: { type: Number, default: 0 },
+    subtotal: { type: Number, default: 0 }
+  }],
+
+  total_amount: { type: Number, default: 0 },
+  amount_paid: { type: Number, default: 0 },
+  balance: { type: Number, default: 0 },
+  payment_status: { type: String, enum: ['Unpaid', 'Paid', 'Partial'], default: 'Unpaid' },
+  payment_method: { type: String, default: 'Cash' },
+
+  // --- TRACKING STATUS ---
+  status: {
+    type: String,
+    enum: ['At Dispatch', 'In Transit', 'Ready for Pickup', 'Delivered', 'Partially received'],
+    default: 'At Dispatch'
+  },
+
+  // 1. SIMPLE TRACKING
+  last_updated_at: { type: Date, default: Date.now },
+  last_station: { type: String, trim: true },
+
+  // 2. DETAILED TRACKING
+  status_history: [{
+    status: String,
+    station: String,
+    updated_by: String,
+    timestamp: { type: Date, default: Date.now }
+  }],
+
+  recorded_by: { type: String, default: 'System' },
+  created_at: { type: Date, default: Date.now }
+});
+
+// Unique tracking numbers per courier tenant (not globally across tenants)
+parcelSchema.index({ tenantId: 1, tracking_number: 1 }, { unique: true });
+
+const Parcel = mongoose.models.Parcel || mongoose.model('Parcel', parcelSchema);
+
+const customerSchema = new mongoose.Schema({
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: true,
+    index: true
+  },
+  full_name: { type: String, required: true, trim: true },
+  phone: { type: String, required: true, trim: true },
+  id_number: { type: String, trim: true },
+  station: { type: String, required: true, trim: true },
+  recorded_by: { type: String, default: 'System' },
+  created_at: { type: Date, default: Date.now }
+});
+
+// Prevent duplicate phone numbers within the same courier tenant (not globally)
+customerSchema.index({ tenantId: 1, phone: 1 }, { unique: true });
+
+const Customer = mongoose.models.Customer || mongoose.model('Customer', customerSchema);
+
+
 
 const auditLogSchema = new mongoose.Schema({
   tenantId: {
@@ -612,73 +695,9 @@ app.patch('/api/super-admin/tenants/:id', requireAuth, requireRole('super_admin'
     res.status(400).json({ error: err.message });
   }
 });
-// Parcel Schema & Model
-const parcelSchema = new mongoose.Schema({
-    // ... (Your existing fields: sender_id, receiver_id, tracking_number, etc.)
-    sender_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer' },
-    receiver_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer' },
-    tracking_number: { type: String, unique: true },
-    client_id: { type: String }, 
-    sender_name: String,
-    sender_phone: String,
-    receiver_name: String,
-    receiver_phone: String,
-    origin: { type: String, enum: ['Mbale', 'Kampala'] },
-    destination: { type: String, enum: ['Mbale', 'Kampala'] },
-    
-    items: [{
-        description: String,
-        quantity: { type: Number, default: 1 },
-        weight: { type: Number, default: 0 },
-        rate: { type: Number, default: 0 },
-        subtotal: { type: Number, default: 0 }
-    }],
-
-        total_amount: { type: Number, default: 0 },
-        amount_paid: { type: Number, default: 0 },
-        balance: { type: Number, default: 0 },
-        payment_status: { type: String, enum: ['Unpaid', 'Paid', 'Partial'], default: 'Unpaid' },
-        payment_method: { type: String, enum: ['Cash', 'MTN Momo','Airtel Pay', 'Bank'], default: 'Cash' },
-    
-
-    // --- TRACKING STATUS ---
-    status: { 
-        type: String, 
-        enum: ['At Dispatch', 'In Transit', 'Ready for Pickup', 'Delivered','Partially received'],
-        default: 'At Dispatch'
-    },
-
-    // 1. SIMPLE TRACKING: Last station and last update time
-    last_updated_at: { type: Date, default: Date.now },
-    last_station: { type: String, enum: ['Kampala - Taxi Park', 'Mbale - Bishop Wasikye Rd',' Kampala - Aponye' ,'Mbale - DTB'] },
-
-    // 2. DETAILED TRACKING: A history log of every move
-    status_history: [{
-        status: String,
-        station: String,
-        updated_by: String, // Name of the clerk/courier
-        timestamp: { type: Date, default: Date.now }
-    }],
-
-    recorded_by: { type: String, default: 'System' },
-    created_at: { type: Date, default: Date.now }
-});
-// 1. THE SCHEMA & MODEL
-const Parcel = mongoose.model('Parcel', parcelSchema);
 
 
-                 const customerSchema = new mongoose.Schema({
-    full_name: { type: String, required: true, unique: true },
-    phone: { type: String, required: true },
-    id_number: { type: String }, 
-    station: { type: String, enum: ['Kampala', 'Mbale'], required: true },
-        recorded_by: { type: String, default: 'System' },
-
-    created_at: { type: Date, default: Date.now }
-});
-
-const Customer = mongoose.models.Customer || mongoose.model('Customer', customerSchema);
-// server.js
+                
 
 
 // Schema Definition
@@ -861,575 +880,592 @@ app.get('/api/bookings/:id', async (req, res) => {
         res.status(500).json({ message: err.message });
     }
 });
-// EDIT USER (General details)
-app.put('/api/users/:id', async (req, res) => {
-    try {
-        const { full_name, email, station, role } = req.body;
 
-        const oldUser = await User.findById(req.params.id);
-        if (!oldUser) {
-            return res.status(404).json({ error: "User not found" });
-        }
 
-        const updatedUser = await User.findByIdAndUpdate(
-            req.params.id,
-            { full_name, email, station, role },
-            { new: true }
-        );
 
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'UPDATE_USER',
-            'Users',
-            req.body.recorded_by || 'System',
-            {
-                userId: updatedUser._id,
-                changes: {
-                    full_name: { old: oldUser.full_name, new: full_name },
-                    email: { old: oldUser.email, new: email },
-                    station: { old: oldUser.station, new: station },
-                    role: { old: oldUser.role, new: role }
-                }
-            }
-        );
+// 1. ADD ITEM TO EXISTING WAYBILL (Tenant-Scoped)
+app.post('/api/parcels/:id/add-item', requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid ID format.' });
+  }
 
-        res.status(200).json(updatedUser);
+  try {
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
 
-    } catch (err) {
-        res.status(500).json({ error: "Failed to update user" });
+    const parcel = await Parcel.findOne(query);
+    if (!parcel) return res.status(404).json({ error: 'Waybill not found.' });
+
+    const { description, quantity, rate, subtotal } = req.body;
+    const qty = Number(quantity) || 1;
+    const unitRate = Number(rate) || 0;
+    const itemSubtotal = subtotal !== undefined ? Number(subtotal) : qty * unitRate;
+
+    if (!description || !description.trim()) {
+      return res.status(400).json({ error: 'Item description is required.' });
     }
+    if (isNaN(itemSubtotal) || itemSubtotal < 0) {
+      return res.status(400).json({ error: 'Invalid item subtotal.' });
+    }
+
+    const newItem = {
+      description: description.trim(),
+      quantity: qty,
+      rate: unitRate,
+      subtotal: itemSubtotal
+    };
+
+    parcel.items.push(newItem);
+    parcel.total_amount = Number(parcel.total_amount || 0) + itemSubtotal;
+    parcel.balance = parcel.total_amount - Number(parcel.amount_paid || 0);
+
+    if (parcel.amount_paid <= 0) parcel.payment_status = 'Unpaid';
+    else if (parcel.amount_paid < parcel.total_amount) parcel.payment_status = 'Partial';
+    else parcel.payment_status = 'Paid';
+
+    await parcel.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'ADD_ITEM_TO_WAYBILL',
+        'Parcels',
+        req.user?.email || req.body.recorded_by || 'System',
+        {
+          tenantId: parcel.tenantId,
+          parcelId: parcel._id,
+          itemAdded: newItem,
+          newTotal: parcel.total_amount,
+          newBalance: parcel.balance
+        }
+      );
+    }
+
+    res.json(parcel);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
+// 2. ADD PAYMENT TO EXISTING WAYBILL (Tenant-Scoped)
+app.post('/api/parcels/:id/add-payment', requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid ID format.' });
+  }
 
-// TRANSFER USER (Specific to Station)
-app.patch('/api/users/:id/transfer', async (req, res) => {
-    try {
-        const { station } = req.body;
+  try {
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
 
-        const oldUser = await User.findById(req.params.id);
-        if (!oldUser) {
-            return res.status(404).json({ error: "User not found" });
-        }
+    const parcel = await Parcel.findOne(query);
+    if (!parcel) return res.status(404).json({ error: 'Waybill not found.' });
 
-        const updatedUser = await User.findByIdAndUpdate(
-            req.params.id,
-            { station },
-            { new: true }
-        );
+    const paymentAdded = Number(req.body.amount_paid);
+    const { payment_method } = req.body;
 
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'TRANSFER_USER',
-            'Users',
-            req.body.recorded_by || 'System',
-            {
-                userId: updatedUser._id,
-                from: oldUser.station,
-                to: station
-            }
-        );
-
-        res.status(200).json(updatedUser);
-
-    } catch (err) {
-        res.status(500).json({ error: "Transfer failed" });
+    if (isNaN(paymentAdded) || paymentAdded <= 0) {
+      return res.status(400).json({ error: 'Payment amount must be greater than zero.' });
     }
+    if (!payment_method || !payment_method.trim()) {
+      return res.status(400).json({ error: 'Payment method is required.' });
+    }
+
+    const oldPaid = Number(parcel.amount_paid || 0);
+    parcel.amount_paid = oldPaid + paymentAdded;
+    parcel.payment_method = payment_method.trim();
+    parcel.balance = Number(parcel.total_amount || 0) - parcel.amount_paid;
+
+    if (parcel.amount_paid >= parcel.total_amount) {
+      parcel.payment_status = 'Paid';
+    } else if (parcel.amount_paid > 0) {
+      parcel.payment_status = 'Partial';
+    } else {
+      parcel.payment_status = 'Unpaid';
+    }
+
+    await parcel.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'ADD_PAYMENT',
+        'Parcels',
+        req.user?.email || req.body.recorded_by || 'System',
+        {
+          tenantId: parcel.tenantId,
+          parcelId: parcel._id,
+          previousAmountPaid: oldPaid,
+          paymentAdded,
+          newAmountPaid: parcel.amount_paid,
+          paymentMethod: parcel.payment_method,
+          newBalance: parcel.balance,
+          paymentStatus: parcel.payment_status
+        }
+      );
+    }
+
+    res.json(parcel);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-
-
-// 1. ADD ITEM TO EXISTING WAYBILL
-app.post('/api/parcels/:id/add-item', async (req, res) => {
+// 3. GET SINGLE PARCEL BY ID (Tenant-Scoped)
+app.get('/api/parcels/:id', requireAuth, async (req, res) => {
+  try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({ error: "Invalid ID format." });
+      return res.status(400).json({ error: 'Invalid ID format.' });
     }
 
-    try {
-        const parcel = await Parcel.findById(req.params.id);
-        if (!parcel) return res.status(404).json({ error: "Waybill not found" });
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
 
-        const newItem = req.body;
+    const parcel = await Parcel.findOne(query);
+    if (!parcel) return res.status(404).json({ error: 'Waybill not found.' });
 
-        parcel.items.push(newItem);
-        parcel.total_amount += newItem.subtotal;
-        parcel.balance = parcel.total_amount - parcel.amount_paid;
-
-        if (parcel.amount_paid <= 0) parcel.payment_status = 'Unpaid';
-        else if (parcel.amount_paid < parcel.total_amount) parcel.payment_status = 'Partial';
-        else parcel.payment_status = 'Paid';
-
-        await parcel.save();
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'ADD_ITEM_TO_WAYBILL',
-            'Parcels',
-            req.body.recorded_by || 'System',
-            {
-                parcelId: parcel._id,
-                itemAdded: {
-                    description: newItem.description,
-                    quantity: newItem.quantity,
-                    rate: newItem.rate,
-                    subtotal: newItem.subtotal
-                },
-                newTotal: parcel.total_amount,
-                newBalance: parcel.balance
-            }
-        );
-
-        res.json(parcel);
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
+    res.json(parcel);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// 2. ADD PAYMENT TO EXISTING WAYBILL
-app.post('/api/parcels/:id/add-payment', async (req, res) => {
+// 1. POST: Auto-save / upsert customer (Tenant-Scoped)
+app.post('/api/customers', requireAuth, async (req, res) => {
+  try {
+    const tenantId = req.tenantId || req.body.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context is required.' });
+    }
+
+    const { full_name, phone, id_number, station } = req.body;
+    if (!full_name || !phone || !station) {
+      return res.status(400).json({ error: 'full_name, phone, and station are required.' });
+    }
+
+    const normalizedPhone = String(phone).trim();
+    const filter = { tenantId, phone: normalizedPhone };
+
+    const existingCustomer = await Customer.findOne(filter);
+
+    const updateFields = {
+      tenantId,
+      full_name: String(full_name).trim(),
+      phone: normalizedPhone,
+      station: String(station).trim(),
+      recorded_by: req.user.email || req.user.full_name || 'System'
+    };
+    if (id_number !== undefined) {
+      updateFields.id_number = String(id_number).trim();
+    }
+
+    const customer = await Customer.findOneAndUpdate(
+      filter,
+      { $set: updateFields },
+      { upsert: true, new: true, runValidators: true }
+    );
+
+    const actionType = existingCustomer ? 'UPDATE_CUSTOMER' : 'CREATE_CUSTOMER';
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        actionType,
+        'Customers',
+        req.user.email || 'System',
+        {
+          tenantId,
+          customerId: customer._id,
+          phone: customer.phone,
+          station: customer.station,
+          previousData: existingCustomer
+            ? {
+                full_name: existingCustomer.full_name,
+                station: existingCustomer.station
+              }
+            : null
+        }
+      );
+    }
+
+    res.json(customer);
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'Customer with this phone already exists for this company.' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. GET: Fetch all customers for current tenant (for search datalists)
+app.get('/api/customers', requireAuth, async (req, res) => {
+  try {
+    const query = req.user.role === 'super_admin' && req.query.tenantId
+      ? { tenantId: req.query.tenantId }
+      : req.user.role === 'super_admin'
+        ? {}
+        : { tenantId: req.tenantId };
+
+    const customers = await Customer.find(query).sort({ full_name: 1 });
+    res.json(customers);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. DELETE: Remove a customer by ID (Tenant-Scoped)
+app.delete('/api/customers/:id', requireAuth, async (req, res) => {
+  try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({ error: "Invalid ID format." });
+      return res.status(400).json({ error: 'Invalid customer ID format.' });
     }
 
-    try {
-        const parcel = await Parcel.findById(req.params.id);
-        if (!parcel) return res.status(404).json({ error: "Waybill not found" });
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
 
-        const { amount_paid, payment_method } = req.body;
+    const customer = await Customer.findOneAndDelete(query);
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
 
-        const oldPaid = parcel.amount_paid;
-
-        parcel.amount_paid += Number(amount_paid);
-        parcel.payment_method = payment_method;
-        parcel.balance = parcel.total_amount - parcel.amount_paid;
-
-        if (parcel.amount_paid >= parcel.total_amount) {
-            parcel.payment_status = 'Paid';
-        } else if (parcel.amount_paid > 0) {
-            parcel.payment_status = 'Partial';
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DELETE_CUSTOMER',
+        'Customers',
+        req.user.email || 'System',
+        {
+          tenantId: customer.tenantId,
+          customerId: customer._id,
+          full_name: customer.full_name,
+          phone: customer.phone,
+          station: customer.station
         }
-
-        await parcel.save();
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'ADD_PAYMENT',
-            'Parcels',
-            req.body.recorded_by || 'System',
-            {
-                parcelId: parcel._id,
-                previousAmountPaid: oldPaid,
-                paymentAdded: amount_paid,
-                newAmountPaid: parcel.amount_paid,
-                paymentMethod: payment_method,
-                newBalance: parcel.balance,
-                paymentStatus: parcel.payment_status
-            }
-        );
-
-        res.json(parcel);
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+      );
     }
+
+    res.json({ message: 'Customer deleted successfully.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// GET SINGLE PARCEL BY ID
-app.get('/api/parcels/:id', async (req, res) => {
-    try {
-        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-            return res.status(400).json({ error: "Invalid ID format" });
+// 4. PUT: Update customer details (Tenant-Scoped)
+app.put('/api/customers/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid customer ID format.' });
+    }
+
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
+
+    const oldCustomer = await Customer.findOne(query);
+    if (!oldCustomer) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+
+    const updateData = { ...req.body };
+    delete updateData._id;
+    delete updateData.tenantId;
+    if (updateData.phone) updateData.phone = String(updateData.phone).trim();
+    updateData.recorded_by = req.user.email || req.user.full_name || 'System';
+
+    const updatedCustomer = await Customer.findOneAndUpdate(
+      query,
+      { $set: updateData },
+      { new: true, runValidators: true }
+    );
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_CUSTOMER',
+        'Customers',
+        req.user.email || 'System',
+        {
+          tenantId: oldCustomer.tenantId,
+          customerId: updatedCustomer._id,
+          changes: {
+            full_name: { old: oldCustomer.full_name, new: updatedCustomer.full_name },
+            phone: { old: oldCustomer.phone, new: updatedCustomer.phone },
+            station: { old: oldCustomer.station, new: updatedCustomer.station }
+          }
         }
-        const parcel = await Parcel.findById(req.params.id);
-        if (!parcel) return res.status(404).json({ error: "Waybill not found" });
-        
-        res.json(parcel);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+      );
     }
+
+    res.json(updatedCustomer);
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'Another customer already uses that phone number.' });
+    }
+    res.status(400).json({ error: err.message });
+  }
 });
 
-// Check your server.js for these exact paths
-// Route to handle auto-saving/updating customers
-app.post('/api/customers', async (req, res) => {
-    try {
-        const { full_name, phone, station } = req.body;
-
-        // 1️⃣ Check if customer already exists BEFORE update
-        const existingCustomer = await Customer.findOne({ phone });
-
-        // 2️⃣ Perform upsert
-        const customer = await Customer.findOneAndUpdate(
-            { phone },
-            { full_name, phone, station },
-            { upsert: true, new: true, runValidators: true }
-        );
-
-        // 3️⃣ Determine action type
-        const actionType = existingCustomer
-            ? 'UPDATE_CUSTOMER'
-            : 'CREATE_CUSTOMER';
-
-        // 4️⃣ 🔥 AUDIT LOG
-        await logActivity(
-            actionType,
-            'Customers',
-                        req.body.recorded_by || 'System',
-
-            {
-                customerId: customer._id,
-                phone: customer.phone,
-                station: customer.station,
-                previousData: existingCustomer
-                    ? {
-                        full_name: existingCustomer.full_name,
-                        station: existingCustomer.station
-                      }
-                    : null
-            }
-        );
-
-        res.json(customer);
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 5. GET: Fetch a single customer by ID (Tenant-Scoped)
+app.get('/api/customers/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid customer ID format.' });
     }
+
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
+
+    const customer = await Customer.findOne(query);
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+
+    res.json(customer);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 
-// Route to get all customers for your search datalists
-app.get('/api/customers', async (req, res) => {
-    try {
-        const customers = await Customer.find().sort({ full_name: 1 });
-        res.json(customers);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 1. PATCH: Update parcel status (Tenant-Scoped)
+app.patch('/api/parcels/:id/status', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid parcel ID format.' });
     }
-});
 
-// --- DELETE: Remove a customer by ID ---
-// --- DELETE: Remove a customer by ID ---
-app.delete('/api/customers/:id', async (req, res) => {
-    try {
-        const customer = await Customer.findById(req.params.id);
+    const { status } = req.body;
+    const allowedStatuses = [
+      'At Dispatch',
+      'In Transit',
+      'Ready for Pickup',
+      'Delivered'
+    ];
 
-        if (!customer) {
-            return res.status(404).json({ error: "Customer not found" });
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({ error: 'Invalid status.' });
+    }
+
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
+
+    const parcel = await Parcel.findOne(query);
+    if (!parcel) {
+      return res.status(404).json({ error: 'Parcel not found.' });
+    }
+
+    const oldStatus = parcel.status;
+    parcel.status = status;
+
+    if (Array.isArray(parcel.status_history)) {
+      parcel.status_history.push({
+        status,
+        station: req.body.station || req.user.station || 'Unknown',
+        updated_by: req.user.email || req.user.full_name || 'System',
+        timestamp: new Date()
+      });
+    }
+
+    await parcel.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_PARCEL_STATUS',
+        'Parcels',
+        req.user.email || 'System',
+        {
+          tenantId: parcel.tenantId,
+          parcelId: parcel._id,
+          trackingNumber: parcel.tracking_number,
+          from: oldStatus,
+          to: status
         }
-
-        await Customer.findByIdAndDelete(req.params.id);
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'DELETE_CUSTOMER',
-            'Customers',
-            req.body.recorded_by || 'System',
-            {
-                customerId: customer._id,
-                full_name: customer.full_name,
-                phone: customer.phone,
-                station: customer.station
-            }
-        );
-
-        res.json({ message: "Customer deleted successfully" });
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+      );
     }
+
+    res.json(parcel);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
+// 2. GET: Fetch all parcels for the current tenant
+app.get('/api/parcels', requireAuth, async (req, res) => {
+  try {
+    const query = req.user.role === 'super_admin' && req.query.tenantId
+      ? { tenantId: req.query.tenantId }
+      : req.user.role === 'super_admin'
+        ? {}
+        : { tenantId: req.tenantId };
 
-// --- PUT: Update customer details ---
-// --- PUT: Update customer details ---
-app.put('/api/customers/:id', async (req, res) => {
-    try {
-        const oldCustomer = await Customer.findById(req.params.id);
-
-        if (!oldCustomer) {
-            return res.status(404).json({ error: "Customer not found" });
-        }
-
-        const updatedCustomer = await Customer.findByIdAndUpdate(
-            req.params.id,
-            req.body,
-            { new: true, runValidators: true }
-        );
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'UPDATE_CUSTOMER',
-            'Customers',
-            req.body.recorded_by || 'System',
-            {
-                customerId: updatedCustomer._id,
-                changes: {
-                    full_name: {
-                        old: oldCustomer.full_name,
-                        new: updatedCustomer.full_name
-                    },
-                    phone: {
-                        old: oldCustomer.phone,
-                        new: updatedCustomer.phone
-                    },
-                    station: {
-                        old: oldCustomer.station,
-                        new: updatedCustomer.station
-                    }
-                }
-            }
-        );
-
-        res.json(updatedCustomer);
-
-    } catch (err) {
-        res.status(400).json({ error: err.message });
-    }
+    const parcels = await Parcel.find(query).sort({ created_at: -1, createdAt: -1 });
+    res.json(parcels);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// GET: Fetch a single customer by ID
-app.get('/api/customers/:id', async (req, res) => {
-    try {
-        const customer = await Customer.findById(req.params.id);
-        res.json(customer);
-    } catch (err) {
-        res.status(404).json({ error: "Customer not found" });
+// 3. POST: Create a new parcel with Tenant Prefix
+app.post('/api/parcels', requireAuth, async (req, res) => {
+  try {
+    const tenantId = req.tenantId || req.body.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context is required to create a waybill.' });
     }
-});
-// --- RECEIVER ROUTES ---
 
+    const tenant = await Tenant.findById(tenantId).lean();
+    const prefix = tenant?.waybillPrefix || 'TRK';
+    const trackingNum = `${prefix}-${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
 
+    const parcelData = {
+      ...req.body,
+      tenantId,
+      tracking_number: trackingNum,
+      recorded_by: req.user.email || req.user.full_name || 'System'
+    };
 
+    const newParcel = new Parcel(parcelData);
+    await newParcel.save();
 
-app.patch('/api/parcels/:id/status', async (req, res) => {
-    try {
-        const { status } = req.body;
-
-        const allowedStatuses = [
-            'At Dispatch',
-            'In Transit',
-            'Ready for Pickup',
-            'Delivered'
-        ];
-
-        if (!allowedStatuses.includes(status)) {
-            return res.status(400).json({ error: "Invalid status" });
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'CREATE_WAYBILL',
+        'Parcels',
+        req.user.email || 'System',
+        {
+          tenantId,
+          parcelId: newParcel._id,
+          trackingNumber: trackingNum,
+          sender: newParcel.sender_name || null,
+          receiver: newParcel.receiver_name || null,
+          origin: newParcel.origin || null,
+          destination: newParcel.destination || null,
+          totalAmount: newParcel.total_amount || newParcel.financials?.total_amount || null
         }
-
-        // 1️⃣ Get current parcel (to know previous status)
-        const parcel = await Parcel.findById(req.params.id);
-        if (!parcel) {
-            return res.status(404).json({ error: "Parcel not found" });
-        }
-
-        const oldStatus = parcel.status;
-
-        // 2️⃣ Update status
-        parcel.status = status;
-        await parcel.save();
-
-        // 3️⃣ 🔥 AUDIT LOG
-        await logActivity(
-            'UPDATE_PARCEL_STATUS',
-            'Parcels',
-            req.body.updated_by || 'System',
-            {
-                parcelId: parcel._id,
-                from: oldStatus,
-                to: status
-            }
-        );
-
-        res.json(parcel);
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+      );
     }
+
+    res.status(201).json(newParcel);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
-// --- CRUD ENDPOINTS ---
-
-// GET: Fetch all parcels
-app.get('/api/parcels', async (req, res) => {
-    try {
-        const parcels = await Parcel.find().sort({ created_at: -1 });
-        res.json(parcels);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 4. PUT: Update an existing parcel (Tenant-Scoped)
+app.put('/api/parcels/:id', requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid parcel ID format.' });
     }
+
+    const query = { _id: id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
+
+    const currentParcel = await Parcel.findOne(query);
+    if (!currentParcel) {
+      return res.status(404).json({ error: 'Parcel not found.' });
+    }
+
+    // Prevent tampering with immutable identity fields
+    const updateData = { ...req.body };
+    delete updateData._id;
+    delete updateData.tenantId;
+    delete updateData.tracking_number;
+
+    // Financial recalculation
+    if (updateData['financials.amount_paid'] !== undefined) {
+      const totalAmount = Number(
+        updateData['financials.total_amount'] ?? currentParcel.financials?.total_amount ?? currentParcel.total_amount ?? 0
+      );
+      const paidAmount = Number(updateData['financials.amount_paid']);
+      const balance = totalAmount - paidAmount;
+
+      updateData['financials.balance'] = balance;
+      if (balance <= 0) {
+        updateData['financials.payment_status'] = 'Paid';
+      } else if (paidAmount > 0) {
+        updateData['financials.payment_status'] = 'Partial';
+      } else {
+        updateData['financials.payment_status'] = 'Unpaid';
+      }
+    }
+
+    const updateObject = { $set: updateData };
+
+    if (updateData.status && updateData.status !== currentParcel.status) {
+      updateObject.$push = {
+        status_history: {
+          status: updateData.status,
+          station: updateData.last_station || req.user.station || 'Unknown',
+          updated_by: req.user.email || req.user.full_name || 'System',
+          timestamp: new Date()
+        }
+      };
+    }
+
+    const updatedParcel = await Parcel.findOneAndUpdate(query, updateObject, {
+      new: true,
+      runValidators: true
+    });
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_PARCEL',
+        'Parcels',
+        req.user.email || 'System',
+        {
+          tenantId: currentParcel.tenantId,
+          parcelId: updatedParcel._id,
+          updatedFields: updateData
+        }
+      );
+    }
+
+    res.json(updatedParcel);
+  } catch (err) {
+    console.error('Parcel Update Error:', err);
+    res.status(500).json({
+      error: 'Failed to update parcel',
+      details: err.message
+    });
+  }
 });
 
-// POST: Create a new parcel
-app.post('/api/parcels', async (req, res) => {
-    try {
-        const trackingNum = "TRK-" + Math.random().toString(36).substr(2, 7).toUpperCase();
-
-        const parcelData = {
-            ...req.body,
-            tracking_number: trackingNum
-        };
-
-        const newParcel = new Parcel(parcelData);
-        await newParcel.save();
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'CREATE_WAYBILL',
-            'Parcels',
-            req.body.recorded_by || 'System',
-            {
-                parcelId: newParcel._id,
-                trackingNumber: trackingNum,
-                sender: newParcel.sender_name || null,
-                receiver: newParcel.receiver_name || null,
-                origin: newParcel.origin || null,
-                destination: newParcel.destination || null,
-                totalAmount: newParcel.total_amount || null
-            }
-        );
-
-        res.status(201).json(newParcel);
-
-    } catch (err) {
-        res.status(400).json({ error: err.message });
+// 5. DELETE: Remove a parcel (Tenant-Scoped + Audit Reason)
+app.delete('/api/parcels/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid parcel ID format.' });
     }
+
+    const query = { _id: req.params.id };
+    if (req.user.role !== 'super_admin') query.tenantId = req.tenantId;
+
+    const parcel = await Parcel.findOneAndDelete(query);
+    if (!parcel) {
+      return res.status(404).json({ error: 'Parcel not found.' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DELETE_WAYBILL',
+        'Parcels',
+        req.user.email || 'System',
+        {
+          tenantId: parcel.tenantId,
+          parcelId: parcel._id,
+          trackingNumber: parcel.tracking_number,
+          reason: req.body?.reason || req.query?.reason || 'Not specified',
+          sender: parcel.sender_name || null,
+          receiver: parcel.receiver_name || null,
+          origin: parcel.origin || null,
+          destination: parcel.destination || null,
+          totalAmount: parcel.total_amount || parcel.financials?.total_amount || null,
+          statusAtDeletion: parcel.status
+        }
+      );
+    }
+
+    res.json({ message: 'Parcel deleted successfully.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-
-// PUT: Update an existing parcel (The Edit Endpoint)
-app.put('/api/parcels/:id', async (req, res) => {
-    try {
-        const { id } = req.params;
-        const updateData = req.body;
-
-        // ✅ 1. Validate MongoDB ObjectId
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({ error: "Invalid parcel ID format" });
-        }
-
-        // ✅ 2. Check if parcel exists
-        const currentParcel = await Parcel.findById(id);
-        if (!currentParcel) {
-            return res.status(404).json({ error: "Parcel not found" });
-        }
-
-        /* ======================================================
-           ✅ 3. Financial Recalculation Logic
-           ====================================================== */
-        if (updateData["financials.amount_paid"] !== undefined) {
-
-            const totalAmount = currentParcel.financials?.total_amount || 0;
-            const paidAmount = Number(updateData["financials.amount_paid"]);
-
-            const balance = totalAmount - paidAmount;
-
-            updateData["financials.balance"] = balance;
-
-            if (balance <= 0) {
-                updateData["financials.payment_status"] = "Paid";
-            } else if (paidAmount > 0) {
-                updateData["financials.payment_status"] = "Partial";
-            } else {
-                updateData["financials.payment_status"] = "Unpaid";
-            }
-        }
-
-        /* ======================================================
-           ✅ 4. Build Safe Update Object
-           ====================================================== */
-        const updateObject = {
-            $set: updateData
-        };
-
-        /* ======================================================
-           ✅ 5. Push Status History If Status Changes
-           ====================================================== */
-        if (updateData.status) {
-            updateObject.$push = {
-                status_history: {
-                    status: updateData.status,
-                    station: updateData.last_station || "Unknown",
-                    updated_by: updateData.recorded_by || "System",
-                    timestamp: new Date()
-                }
-            };
-        }
-
-        /* ======================================================
-           ✅ 6. Update Parcel
-           ====================================================== */
-        const updatedParcel = await Parcel.findByIdAndUpdate(
-            id,
-            updateObject,
-            {
-                new: true,
-                runValidators: true
-            }
-        );
-
-        /* ======================================================
-           ✅ 7. Audit Logging
-           ====================================================== */
-        await logActivity(
-            "UPDATE_PARCEL",
-            "Parcels",
-            updateData.recorded_by || "System",
-            {
-                parcelId: updatedParcel._id,
-                updatedFields: updateData
-            }
-        );
-
-        /* ======================================================
-           ✅ 8. Return Updated Parcel
-           ====================================================== */
-        res.json(updatedParcel);
-
-    } catch (err) {
-        console.error("Parcel Update Error:", err);
-        res.status(500).json({
-            error: "Failed to update parcel",
-            details: err.message
-        });
-    }
-});
-
-// DELETE: Remove a parcel
-app.delete('/api/parcels/:id', async (req, res) => {
-    try {
-        // 1️⃣ First find the parcel (so we know what we are deleting)
-        const parcel = await Parcel.findById(req.params.id);
-
-        if (!parcel) {
-            return res.status(404).json({ error: "Parcel not found" });
-        }
-
-        // 2️⃣ Delete it
-        await Parcel.findByIdAndDelete(req.params.id);
-
-        // 3️⃣ Audit log AFTER successful delete
-        await logActivity(
-            'DELETE_WAYBILL',
-            'Parcels',
-            req.body.recorded_by || 'System', // NEVER trust frontend
-            {
-                parcelId: parcel._id,
-                trackingNumber: parcel.tracking_number,
-                sender: parcel.sender_name || null,
-                receiver: parcel.receiver_name || null,
-                origin: parcel.origin || null,
-                destination: parcel.destination || null,
-                totalAmount: parcel.total_amount || null,
-                statusAtDeletion: parcel.status
-            }
-        );
-
-        res.json({ message: "Parcel deleted successfully" });
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
 
 // 3. ROUTES
 
@@ -1513,127 +1549,253 @@ mongoose.connection.once('open', () => {
 
 // Support both your legacy endpoint and the new multi-tenant endpoint
 
-// --- Get All Users ---
-app.get('/users', async (req, res) => {
-    try {
-        const users = await User.find().select('-password').sort({ createdAt: -1 });
-        res.json(users);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 1. EDIT USER (General details)
+app.put('/api/users/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid user ID format.' });
     }
+    if (!isAdminRole(req.user.role)) {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+
+    const { full_name, email, station, role } = req.body;
+    const filter = buildTenantFilter(req, { _id: req.params.id });
+
+    const oldUser = await User.findOne(filter);
+    if (!oldUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    // Prevent non-super_admin from assigning super_admin
+    const nextRole = (role === 'super_admin' && req.user.role !== 'super_admin')
+      ? oldUser.role
+      : (role || oldUser.role);
+
+    const normalizedEmail = email ? String(email).toLowerCase().trim() : oldUser.email;
+
+    const updatedUser = await User.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          full_name: full_name ? String(full_name).trim() : oldUser.full_name,
+          email: normalizedEmail,
+          station: station ? String(station).trim() : oldUser.station,
+          role: nextRole
+        }
+      },
+      { new: true, runValidators: true }
+    ).select('-password');
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_USER',
+        'Users',
+        req.user.email || 'System',
+        {
+          tenantId: oldUser.tenantId || null,
+          userId: updatedUser._id,
+          changes: {
+            full_name: { old: oldUser.full_name, new: updatedUser.full_name },
+            email: { old: oldUser.email, new: updatedUser.email },
+            station: { old: oldUser.station, new: updatedUser.station },
+            role: { old: oldUser.role, new: updatedUser.role }
+          }
+        }
+      );
+    }
+
+    res.status(200).json(updatedUser);
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'Email is already in use.' });
+    }
+    res.status(500).json({ error: 'Failed to update user.' });
+  }
 });
 
-// --- Delete User ---
-app.delete('/users/:id', async (req, res) => {
-    try {
-        // 🔐 Only Admin
-        if (req.user.role !== 'Admin') {
-            return res.status(403).json({ error: "Unauthorized" });
-        }
-
-        const user = await User.findById(req.params.id);
-        if (!user) {
-            return res.status(404).json({ error: "User not found" });
-        }
-
-        await User.findByIdAndDelete(req.params.id);
-
-        // 🔥 AUDIT
-        await logActivity(
-            'DELETE_USER',
-            'Users',
-            req.body.recorded_by || 'System',
-            {
-                deletedUserId: user._id,
-                fullName: user.full_name,
-                email: user.email,
-                role: user.role,
-                station: user.station,
-                previousStatus: user.status
-            }
-        );
-
-        res.json({ message: "User deleted" });
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 2. TRANSFER USER (Specific to Station)
+app.patch('/api/users/:id/transfer', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid user ID format.' });
     }
+    if (!isAdminRole(req.user.role) && req.user.role !== 'manager') {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+
+    const { station } = req.body;
+    if (!station || !String(station).trim()) {
+      return res.status(400).json({ error: 'Target station is required.' });
+    }
+
+    const filter = buildTenantFilter(req, { _id: req.params.id });
+    const oldUser = await User.findOne(filter);
+    if (!oldUser) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    const nextStation = String(station).trim();
+    const updatedUser = await User.findOneAndUpdate(
+      filter,
+      { $set: { station: nextStation } },
+      { new: true, runValidators: true }
+    ).select('-password');
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'TRANSFER_USER',
+        'Users',
+        req.user.email || 'System',
+        {
+          tenantId: oldUser.tenantId || null,
+          userId: updatedUser._id,
+          from: oldUser.station,
+          to: nextStation
+        }
+      );
+    }
+
+    res.status(200).json(updatedUser);
+  } catch (err) {
+    res.status(500).json({ error: 'Transfer failed.' });
+  }
 });
 
-// DEACTIVATE
-app.patch('/users/:id/deactivate', async (req, res) => {
-    try {
-        if (req.user.role !== 'Admin') {
-            return res.status(403).json({ error: "Unauthorized" });
-        }
-
-        const user = await User.findById(req.params.id);
-        if (!user) {
-            return res.status(404).json({ error: "User not found" });
-        }
-
-        await User.findByIdAndUpdate(req.params.id, {
-            isActive: false,
-            status: 'Deactivated'
-        });
-
-        await logActivity(
-            'DEACTIVATE_USER',
-            'Users',
-            req.body.recorded_by || 'System',
-            {
-                affectedUserId: user._id,
-                fullName: user.full_name,
-                role: user.role,
-                station: user.station,
-                previousStatus: user.status
-            }
-        );
-
-        res.json({ message: "Deactivated" });
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
+// 3. GET ALL USERS (Tenant-Scoped)
+app.get('/users', requireAuth, async (req, res) => {
+  try {
+    const filter = buildTenantFilter(req);
+    const users = await User.find(filter).select('-password').sort({ createdAt: -1 });
+    res.json(users);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-
-// REACTIVATE
-app.patch('/users/:id/reactivate', async (req, res) => {
-    try {
-        if (req.user.role !== 'Admin') {
-            return res.status(403).json({ error: "Unauthorized" });
-        }
-
-        const user = await User.findById(req.params.id);
-        if (!user) {
-            return res.status(404).json({ error: "User not found" });
-        }
-
-        await User.findByIdAndUpdate(req.params.id, {
-            isActive: true,
-            status: 'Active'
-        });
-
-        await logActivity(
-            'REACTIVATE_USER',
-            'Users',
-            req.body.recorded_by || 'System',
-            {
-                affectedUserId: user._id,
-                fullName: user.full_name,
-                role: user.role,
-                station: user.station,
-                previousStatus: user.status
-            }
-        );
-
-        res.json({ message: "Reactivated" });
-
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 4. DELETE USER (Admin only, Tenant-Scoped)
+app.delete('/users/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid user ID format.' });
     }
+    if (!isAdminRole(req.user.role)) {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+
+    const filter = buildTenantFilter(req, { _id: req.params.id });
+    const user = await User.findOneAndDelete(filter);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DELETE_USER',
+        'Users',
+        req.user.email || 'System',
+        {
+          tenantId: user.tenantId || null,
+          deletedUserId: user._id,
+          fullName: user.full_name,
+          email: user.email,
+          role: user.role,
+          station: user.station,
+          previousStatus: user.status
+        }
+      );
+    }
+
+    res.json({ message: 'User deleted.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
+
+// 5. DEACTIVATE USER (Admin only, Tenant-Scoped)
+app.patch('/users/:id/deactivate', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid user ID format.' });
+    }
+    if (!isAdminRole(req.user.role)) {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+
+    const filter = buildTenantFilter(req, { _id: req.params.id });
+    const user = await User.findOneAndUpdate(
+      filter,
+      { $set: { isActive: false, status: 'Deactivated' } },
+      { new: false }
+    );
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DEACTIVATE_USER',
+        'Users',
+        req.user.email || 'System',
+        {
+          tenantId: user.tenantId || null,
+          affectedUserId: user._id,
+          fullName: user.full_name,
+          role: user.role,
+          station: user.station,
+          previousStatus: user.status
+        }
+      );
+    }
+
+    res.json({ message: 'Deactivated.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 6. REACTIVATE USER (Admin only, Tenant-Scoped)
+app.patch('/users/:id/reactivate', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid user ID format.' });
+    }
+    if (!isAdminRole(req.user.role)) {
+      return res.status(403).json({ error: 'Unauthorized.' });
+    }
+
+    const filter = buildTenantFilter(req, { _id: req.params.id });
+    const user = await User.findOneAndUpdate(
+      filter,
+      { $set: { isActive: true, status: 'Active' } },
+      { new: false }
+    );
+    if (!user) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'REACTIVATE_USER',
+        'Users',
+        req.user.email || 'System',
+        {
+          tenantId: user.tenantId || null,
+          affectedUserId: user._id,
+          fullName: user.full_name,
+          role: user.role,
+          station: user.station,
+          previousStatus: user.status
+        }
+      );
+    }
+
+    res.json({ message: 'Reactivated.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 
 app.get('/api/stats/financial', async (req, res) => {
     try {
