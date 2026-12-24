@@ -1855,36 +1855,105 @@ app.patch('/users/:id/reactivate', requireAuth, async (req, res) => {
 });
 
 
-app.get('/api/stats/financial', async (req, res) => {
-    try {
-        const stats = await Parcel.aggregate([
-            {
-                $group: {
-                    _id: null,
-                    totalRevenue: { $sum: "$amount_paid" },
-                    totalBalance: { $sum: "$balance" },
-                    countPaid: { $sum: { $cond: [{ $eq: ["$payment_status", "Paid"] }, 1, 0] } },
-                    countPartial: { $sum: { $cond: [{ $eq: ["$payment_status", "Partial"] }, 1, 0] } },
-                    countUnpaid: { $sum: { $cond: [{ $eq: ["$payment_status", "Unpaid"] }, 1, 0] } },
-                    totalCount: { $sum: 1 }
-                }
-            }
-        ]);
+function resolveTenantObjectId(req) {
+  const rawTenantId =
+    req.user?.role === 'super_admin' && req.query?.tenantId
+      ? req.query.tenantId
+      : req.tenantId;
 
-        const result = stats[0] || { totalRevenue: 0, totalBalance: 0, countPaid: 0, countPartial: 0, countUnpaid: 0, totalCount: 0 };
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+  if (!rawTenantId) return null;
+  if (rawTenantId instanceof mongoose.Types.ObjectId) return rawTenantId;
+  if (mongoose.Types.ObjectId.isValid(rawTenantId)) {
+    return new mongoose.Types.ObjectId(rawTenantId);
+  }
+  return null;
+}
+
+// 1. GET: Financial stats (Tenant-Scoped)
+app.get('/api/stats/financial', requireAuth, async (req, res) => {
+  try {
+    const matchStage = {};
+
+    if (req.user.role !== 'super_admin' || req.query.tenantId) {
+      const tenantObjectId = resolveTenantObjectId(req);
+      if (!tenantObjectId) {
+        return res.status(req.user.role === 'super_admin' ? 400 : 403).json({
+          error: req.user.role === 'super_admin'
+            ? 'Invalid tenantId query parameter.'
+            : 'Tenant context is required.'
+        });
+      }
+      matchStage.tenantId = tenantObjectId;
     }
+
+    const pipeline = [];
+    if (Object.keys(matchStage).length > 0) {
+      pipeline.push({ $match: matchStage });
+    }
+
+    pipeline.push({
+      $group: {
+        _id: null,
+        totalRevenue: { $sum: { $ifNull: ['$amount_paid', 0] } },
+        totalBalance: { $sum: { $ifNull: ['$balance', 0] } },
+        countPaid: { $sum: { $cond: [{ $eq: ['$payment_status', 'Paid'] }, 1, 0] } },
+        countPartial: { $sum: { $cond: [{ $eq: ['$payment_status', 'Partial'] }, 1, 0] } },
+        countUnpaid: { $sum: { $cond: [{ $eq: ['$payment_status', 'Unpaid'] }, 1, 0] } },
+        totalCount: { $sum: 1 }
+      }
+    });
+
+    const stats = await Parcel.aggregate(pipeline);
+
+    const result = stats[0] || {
+      totalRevenue: 0,
+      totalBalance: 0,
+      countPaid: 0,
+      countPartial: 0,
+      countUnpaid: 0,
+      totalCount: 0
+    };
+
+    delete result._id;
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.get('/api/audit-logs', async (req, res) => {
-    try {
-        const logs = await AuditLog.find().sort({ timestamp: -1 }).limit(100);
-        res.json(logs);
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+// 2. GET: Audit logs (Tenant-Scoped)
+app.get('/api/audit-logs', requireAuth, async (req, res) => {
+  try {
+    const query = {};
+
+    if (req.user.role !== 'super_admin' || req.query.tenantId) {
+      const tenantObjectId = resolveTenantObjectId(req);
+      if (!tenantObjectId) {
+        return res.status(req.user.role === 'super_admin' ? 400 : 403).json({
+          error: req.user.role === 'super_admin'
+            ? 'Invalid tenantId query parameter.'
+            : 'Tenant context is required.'
+        });
+      }
+      // Matches logs saved with top-level tenantId or details.tenantId
+      query.$or = [
+        { tenantId: tenantObjectId },
+        { 'details.tenantId': tenantObjectId },
+        { 'details.tenantId': String(tenantObjectId) }
+      ];
     }
+
+    if (req.query.module) query.module = String(req.query.module).trim();
+    if (req.query.action) query.action = String(req.query.action).trim();
+
+    const logs = await AuditLog.find(query)
+      .sort({ timestamp: -1, createdAt: -1 })
+      .limit(100);
+
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 
