@@ -1938,215 +1938,255 @@ createFirstAdmin();
 // ==========================================
 
 const expenseSchema = new mongoose.Schema({
-    expenseId: { 
-        type: String, 
-        required: true, 
-        unique: true,
-        default: () => "EXP-" + Math.floor(100000 + Math.random() * 900000)
-    },
-    date: { 
-        type: Date, 
-        required: true,
-        default: Date.now
-    },
-    description: { 
-        type: String, 
-        required: true, 
-        trim: true 
-    },
-    category: { 
-        type: String, 
-        required: true,
-        enum: ['Utilities', 'Office Supplies', 'Travel & Logistics', 'Software/SaaS', 'Marketing', 'Other']
-    },
-    merchant: { 
-        type: String, 
-        required: true, 
-        trim: true 
-    },
-    amount: { 
-        type: Number, 
-        required: true, 
-        min: 0 
-    },
-    status: { 
-        type: String, 
-        required: true,
-        enum: ['Pending', 'Approved', 'Rejected'],
-        default: 'Pending'
-    },
-    recorded_by: { 
-        type: String, 
-        required: true 
-    },
-    loggedBy: { 
-        type: String, 
-        required: true 
-    }
-}, { 
-    timestamps: true // Automatically tracks createdAt and updatedAt
+  tenantId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Tenant',
+    required: true,
+    index: true
+  },
+  expenseId: {
+    type: String,
+    required: true,
+    trim: true,
+    default: () => 'EXP-' + Math.floor(100000 + Math.random() * 900000)
+  },
+  date: {
+    type: Date,
+    required: true,
+    default: Date.now
+  },
+  description: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  category: {
+    type: String,
+    required: true,
+    enum: ['Utilities', 'Office Supplies', 'Travel & Logistics', 'Software/SaaS', 'Marketing', 'Other']
+  },
+  merchant: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  amount: {
+    type: Number,
+    required: true,
+    min: 0
+  },
+  status: {
+    type: String,
+    required: true,
+    enum: ['Pending', 'Approved', 'Rejected'],
+    default: 'Pending'
+  },
+  recorded_by: {
+    type: String,
+    required: true,
+    default: 'System'
+  },
+  loggedBy: {
+    type: String,
+    required: true,
+    default: 'System'
+  }
+}, {
+  timestamps: true
 });
 
-const Expense = mongoose.model('Expense', expenseSchema);
+expenseSchema.index({ tenantId: 1, expenseId: 1 }, { unique: true });
+expenseSchema.index({ tenantId: 1, date: -1 });
 
+const Expense = mongoose.models.Expense || mongoose.model('Expense', expenseSchema);
 
-// ==========================================
-// 2. EXPRESS API ROUTES
-// ==========================================
-
-/**
- * @route   POST /api/expenses
- * @desc    Log a brand new expense item
- */
-app.post('/api/expenses', async (req, res) => {
-    try {
-        const { date, description, category, merchant, amount, status, loggedBy } = req.body;
-        
-        // Ensure amount is handled as a proper number
-        const cleanAmount = Number(amount) || 0;
-
-        const newExpense = new Expense({
-            date,
-            description,
-            category,
-            merchant,
-            amount: cleanAmount,
-            status,
-            loggedBy
-        });
-
-        const savedExpense = await newExpense.save();
-
-        // Target active user if auth middleware exists, fallback safely
-        const actor = req.body.recorded_by || 'System';
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'CREATE_EXPENSE',
-            'Expenses',
-            actor,
-            {
-                expenseId: savedExpense._id,
-                description: savedExpense.description,
-                category: savedExpense.category,
-                merchant: savedExpense.merchant,
-                amount: savedExpense.amount,
-                status: savedExpense.status
-            }
-        );
-
-        res.status(201).json({ success: true, data: savedExpense });
-    } catch (error) {
-        res.status(400).json({ success: false, error: error.message });
+function buildExpenseFilter(req, extra = {}) {
+  const filter = { ...extra };
+  if (req.user.role === 'super_admin') {
+    if (req.query.tenantId && mongoose.Types.ObjectId.isValid(req.query.tenantId)) {
+      filter.tenantId = req.tenantId ? req.query.tenantId : req.query.tenantId;
     }
-});
+  } else {
+    filter.tenantId = req.tenantId;
+  }
+  return filter;
+}
 
-/**
- * @route   GET /api/expenses
- * @desc    Fetch all logged expenses (supports basic search query matching)
- */
-app.get('/api/expenses', async (req, res) => {
-    try {
-        const { search } = req.query;
-        let queryCondition = {};
+// POST /api/expenses
+app.post('/api/expenses', requireAuth, async (req, res) => {
+  try {
+    const tenantId = req.tenantId || req.body.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ success: false, error: 'Tenant context is required.' });
+    }
 
-        // If frontend passes a search term, filter across description, merchant, or category
-        if (search) {
-            const searchRegex = new RegExp(search, 'i');
-            queryCondition = {
-                $or: [
-                    { description: searchRegex },
-                    { merchant: searchRegex },
-                    { category: searchRegex }
-                ]
-            };
+    const { date, description, category, merchant, amount, status, loggedBy } = req.body;
+    const cleanAmount = Number(amount);
+    if (Number.isNaN(cleanAmount) || cleanAmount < 0) {
+      return res.status(400).json({ success: false, error: 'Amount must be a non-negative number.' });
+    }
+
+    const actor = req.user.email || req.user.full_name || 'System';
+
+    const newExpense = new Expense({
+      tenantId,
+      date: date || Date.now(),
+      description,
+      category,
+      merchant,
+      amount: cleanAmount,
+      status: status || 'Pending',
+      recorded_by: actor,
+      loggedBy: loggedBy || actor
+    });
+
+    const savedExpense = await newExpense.save();
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'CREATE_EXPENSE',
+        'Expenses',
+        actor,
+        {
+          tenantId,
+          expenseId: savedExpense._id,
+          code: savedExpense.expenseId,
+          description: savedExpense.description,
+          category: savedExpense.category,
+          merchant: savedExpense.merchant,
+          amount: savedExpense.amount,
+          status: savedExpense.status
         }
-
-        const expenses = await Expense.find(queryCondition).sort({ date: -1 });
-        res.status(200).json({ success: true, count: expenses.length, data: expenses });
-    } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+      );
     }
+
+    res.status(201).json({ success: true, data: savedExpense });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, error: 'Duplicate expense ID for this company.' });
+    }
+    res.status(400).json({ success: false, error: error.message });
+  }
 });
 
-/**
- * @route   PUT /api/expenses/:id
- * @desc    Update status or values of an existing expense document by MongoDB Object ID
- */
-app.put('/api/expenses/:id', async (req, res) => {
-    try {
-        // 1️⃣ Find the item first to preserve the old record for comparison
-        const oldExpense = await Expense.findById(req.params.id);
-        if (!oldExpense) {
-            return res.status(404).json({ success: false, error: "Expense entry not found" });
+// GET /api/expenses
+app.get('/api/expenses', requireAuth, async (req, res) => {
+  try {
+    const { search } = req.query;
+    const baseFilter = buildExpenseFilter(req);
+
+    if (search) {
+      const escaped = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escaped, 'i');
+      baseFilter.$and = [
+        {
+          $or: [
+            { description: searchRegex },
+            { merchant: searchRegex },
+            { category: searchRegex },
+            { expenseId: searchRegex }
+          ]
         }
-
-        // 2️⃣ Perform update
-        const updatedExpense = await Expense.findByIdAndUpdate(
-            req.params.id, 
-            req.body, 
-            { new: true, runValidators: true }
-        );
-
-        const actor = req.body.recorded_by || updatedExpense.recorded_by || 'System';
-
-        // 3️⃣ 🔥 AUDIT LOG (Saves differential changes)
-        await logActivity(
-            'UPDATE_EXPENSE',
-            'Expenses',
-            actor,
-            {
-                expenseId: updatedExpense._id,
-                changes: {
-                    description: { old: oldExpense.description, new: updatedExpense.description },
-                    category: { old: oldExpense.category, new: updatedExpense.category },
-                    merchant: { old: oldExpense.merchant, new: updatedExpense.merchant },
-                    amount: { old: oldExpense.amount, new: updatedExpense.amount },
-                    status: { old: oldExpense.status, new: updatedExpense.status }
-                }
-            }
-        );
-
-        res.status(200).json({ success: true, data: updatedExpense });
-    } catch (error) {
-        res.status(400).json({ success: false, error: error.message });
+      ];
     }
+
+    const expenses = await Expense.find(baseFilter).sort({ date: -1 });
+    res.status(200).json({ success: true, count: expenses.length, data: expenses });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
 });
 
-/**
- * @route   DELETE /api/expenses/:id
- * @desc    Remove an expense transaction log completely
- */
-app.delete('/api/expenses/:id', async (req, res) => {
-    try {
-        // Find and delete in a single round-trip
-        const deletedExpense = await Expense.findByIdAndDelete(req.params.id);
+// PUT /api/expenses/:id
+app.put('/api/expenses/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, error: 'Invalid expense ID format.' });
+    }
 
-        if (!deletedExpense) {
-            return res.status(404).json({ success: false, error: "Expense entry not found" });
+    const filter = buildExpenseFilter(req, { _id: req.params.id });
+    const oldExpense = await Expense.findOne(filter);
+    if (!oldExpense) {
+      return res.status(404).json({ success: false, error: 'Expense entry not found' });
+    }
+
+    const updateData = { ...req.body };
+    delete updateData._id;
+    delete updateData.tenantId;
+    delete updateData.expenseId;
+
+    const actor = req.user.email || req.user.full_name || 'System';
+    updateData.recorded_by = actor;
+
+    const updatedExpense = await Expense.findOneAndUpdate(
+      filter,
+      { $set: updateData },
+      { new: true, runValidators: true }
+    );
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'UPDATE_EXPENSE',
+        'Expenses',
+        actor,
+        {
+          tenantId: oldExpense.tenantId,
+          expenseId: updatedExpense._id,
+          code: updatedExpense.expenseId,
+          changes: {
+            description: { old: oldExpense.description, new: updatedExpense.description },
+            category: { old: oldExpense.category, new: updatedExpense.category },
+            merchant: { old: oldExpense.merchant, new: updatedExpense.merchant },
+            amount: { old: oldExpense.amount, new: updatedExpense.amount },
+            status: { old: oldExpense.status, new: updatedExpense.status }
+          }
         }
-
-        const actor = req.user?.full_name || deletedExpense.loggedBy || 'System';
-
-        // 🔥 AUDIT LOG
-        await logActivity(
-            'DELETE_EXPENSE',
-            'Expenses',
-            actor,
-            {
-                expenseId: deletedExpense._id,
-                description: deletedExpense.description,
-                merchant: deletedExpense.merchant,
-                amount: deletedExpense.amount
-            }
-        );
-
-        res.status(200).json({ success: true, message: "Expense record removed successfully" });
-    } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+      );
     }
+
+    res.status(200).json({ success: true, data: updatedExpense });
+  } catch (error) {
+    res.status(400).json({ success: false, error: error.message });
+  }
 });
 
+// DELETE /api/expenses/:id
+app.delete('/api/expenses/:id', requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, error: 'Invalid expense ID format.' });
+    }
+
+    const filter = buildExpenseFilter(req, { _id: req.params.id });
+    const deletedExpense = await Expense.findOneAndDelete(filter);
+
+    if (!deletedExpense) {
+      return res.status(404).json({ success: false, error: 'Expense entry not found' });
+    }
+
+    const actor = req.user.email || req.user.full_name || 'System';
+
+    if (typeof logActivity === 'function') {
+      await logActivity(
+        'DELETE_EXPENSE',
+        'Expenses',
+        actor,
+        {
+          tenantId: deletedExpense.tenantId,
+          expenseId: deletedExpense._id,
+          code: deletedExpense.expenseId,
+          description: deletedExpense.description,
+          merchant: deletedExpense.merchant,
+          amount: deletedExpense.amount
+        }
+      );
+    }
+
+    res.status(200).json({ success: true, message: 'Expense record removed successfully' });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
 // 4. Start Server
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
